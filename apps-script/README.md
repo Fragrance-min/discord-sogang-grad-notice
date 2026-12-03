@@ -4,11 +4,19 @@ GitHub Actions 스케줄은 꺼두고, 실제 알림 실행은 Google Apps Scrip
 
 감시 대상은 대학원 공지사항 2개 게시판, 기계공학과 공지사항 게시판, 서강대 일반공지 게시판입니다.
 
+## 대학원 게시판 (2026년 12월 사이트 개편)
+
+- 대학원 사이트가 새 CMS로 바뀌어 예전 주소는 404입니다. 지금은 아래 두 게시판을 읽습니다.
+  - 대학원 학사·논문·졸업: https://gradsch.sogang.ac.kr/bbs/gradsch/3524/artclList.do (사이트 메뉴의 공지사항 > 학사, 논문/졸업)
+  - 대학원 등록·장학: https://gradsch.sogang.ac.kr/bbs/gradsch/3528/artclList.do (공지사항 > 등록/장학)
+- 목록에 보이는 제목이 길면 사이트에서 잘려서 보이고, 알림에도 잘린 제목이 들어갑니다. 링크를 누르면 전체 글이 열립니다.
+- 이 코드로 바꾼 뒤 첫 실행은 모든 게시판의 현재 목록을 알림 없이 한 번 맞춥니다(`SILENT_RESYNC_2026_12`). 사이트 개편으로 봇이 멈춰 있던 동안 쌓인 글이 한꺼번에 오지 않게 하기 위해서입니다. 그다음 실행부터 새 글을 알립니다.
+
 ## 서강대 일반공지 게시판
 
 - https://www.sogang.ac.kr/ko/story/notification-general 은 페이지 HTML에 목록이 없고, 브라우저가 `https://www.sogang.ac.kr/api/api/v1/mainKo/BbsData/boardList?...&bbsConfigFk=1` API로 목록을 불러옵니다. 봇도 이 API를 직접 읽습니다. 주소에 `api`가 두 번 들어가는 것이 맞습니다. `/api/v1/...`로 부르면 403이 납니다.
 - 알림의 링크는 `https://www.sogang.ac.kr/ko/detail/{pkId}?bbsConfigFk=1` 형식입니다.
-- 이 게시판은 실패해도 건너뛰도록(`optional: true`) 되어 있어서, API가 막히거나 형식이 바뀌어도 나머지 게시판 알림은 계속 갑니다. 건너뛴 경우 실행 로그에 `Skipping 서강대 일반공지 ...` 경고가 남습니다.
+- 게시판 하나가 실패해도(주소 변경, 차단, 형식 변경) 나머지 게시판 알림은 계속 갑니다. 실패한 게시판은 실행 로그에 `Skipping ...` 경고가 남고, 실행이 끝날 때 오류를 내서 Apps Script 실행 기록에 "실패"로 표시됩니다(설정에 따라 실패 알림 메일도 옵니다).
 - 처음 추가된 뒤 첫 실행에서는 현재 일반공지 목록을 기준선으로 저장하고 알림을 보내지 않습니다. 기존 공지가 한꺼번에 쏟아지지 않습니다.
 - 설치 후 `verifySetup`을 한 번 실행해서 로그에 `서강대 일반공지: N notices`가 보이는지 확인하세요. `FAILED (skipped)`가 보이면 Apps Script에서 이 API에 접근하지 못하는 상태입니다.
 
