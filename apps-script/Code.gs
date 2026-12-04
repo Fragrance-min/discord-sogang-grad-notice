@@ -5,6 +5,10 @@ const PROPERTY_DISCORD_WEBHOOK_URL = "DISCORD_WEBHOOK_URL";
 const PROPERTY_INITIALIZED = "INITIALIZED";
 const PROPERTY_MECHANICAL_CANONICAL_MIGRATION = "MECHANICAL_CANONICAL_MIGRATION_V1";
 const MECHANICAL_MIGRATION_CUTOFF = "2026-08-31";
+// One-time silent resync after the grad school site move (Dec 2026): every
+// board's current notices are marked seen without Discord messages, so the
+// notices missed while the bot was failing are not sent all at once.
+const PROPERTY_SILENT_RESYNC = "SILENT_RESYNC_2026_12";
 const SEEN_PREFIX = "seen.";
 const REPORTED_PREFIX = "reported.";
 const MAX_DISCORD_EMBEDS = 10;
@@ -17,19 +21,22 @@ const DEFAULT_TRIGGER_HOURS_KST = [10, 17];
 const DISCORD_USER_AGENT =
   "DiscordBot (https://github.com/Fragrance-min/discord-sogang-grad-notice, 1.0)";
 
+// The grad school site moved to a K2Web CMS in late 2026; the old
+// cmsboardlist.do?bbsConfigFK=401/402 pages now return 404. Article ids changed
+// too, so these boards use new ids and are baselined silently on first run.
 const BOARDS = [
   {
-    id: "academics",
-    name: "학사·수업·졸업",
-    parser: "sogang_cms",
-    url: "https://gradsch.sogang.ac.kr/front/cmsboardlist.do?siteId=gradsch&bbsConfigFK=401",
+    id: "gradsch_academics",
+    name: "대학원 학사·논문·졸업",
+    parser: "k2web",
+    url: "https://gradsch.sogang.ac.kr/bbs/gradsch/3524/artclList.do",
     color: 0x1f77b4,
   },
   {
-    id: "scholarship_registration",
-    name: "장학·등록",
-    parser: "sogang_cms",
-    url: "https://gradsch.sogang.ac.kr/front/cmsboardlist.do?siteId=gradsch&bbsConfigFK=402",
+    id: "gradsch_scholarship",
+    name: "대학원 등록·장학",
+    parser: "k2web",
+    url: "https://gradsch.sogang.ac.kr/bbs/gradsch/3528/artclList.do",
     color: 0x2ca02c,
   },
   {
@@ -53,9 +60,6 @@ const BOARDS = [
     detailUrlBase: "https://www.sogang.ac.kr/ko/detail/",
     bbsConfigFk: 1,
     color: 0x9b1b30,
-    // If this board fails (blocked API, HTML change), skip it for this run
-    // instead of stopping notifications for the other boards.
-    optional: true,
   },
 ];
 
@@ -101,7 +105,7 @@ function verifySetup() {
   const properties = PropertiesService.getScriptProperties();
   getWebhookUrl_(properties);
 
-  const notices = collectNotices_();
+  const notices = collectNotices_().notices;
   const countsByBoard = {};
   notices.forEach(function (notice) {
     countsByBoard[notice.boardId] = (countsByBoard[notice.boardId] || 0) + 1;
@@ -125,6 +129,7 @@ function resetBotState() {
     if (
       key === PROPERTY_INITIALIZED ||
       key === PROPERTY_MECHANICAL_CANONICAL_MIGRATION ||
+      key === PROPERTY_SILENT_RESYNC ||
       key.indexOf(SEEN_PREFIX) === 0 ||
       key.indexOf(REPORTED_PREFIX) === 0
     ) {
@@ -139,6 +144,7 @@ function runSogangNoticeBot_(options) {
     throw new Error("Another Sogang notice bot run is already in progress.");
   }
 
+  let failures = [];
   try {
     const force = Boolean(options && options.force);
     const now = new Date();
@@ -157,7 +163,9 @@ function runSogangNoticeBot_(options) {
       return;
     }
 
-    const notices = collectNotices_();
+    const collected = collectNotices_();
+    const notices = collected.notices;
+    failures = collected.failures;
     const mechanicalMigrationPending =
       state.initialized &&
       properties.getProperty(PROPERTY_MECHANICAL_CANONICAL_MIGRATION) !== "true";
@@ -184,53 +192,69 @@ function runSogangNoticeBot_(options) {
       markSeen_(properties, notices, state);
       properties.setProperty(PROPERTY_INITIALIZED, "true");
       properties.setProperty(PROPERTY_MECHANICAL_CANONICAL_MIGRATION, "true");
+      properties.setProperty(PROPERTY_SILENT_RESYNC, "true");
       pruneProperties_(properties, SEEN_PREFIX, MAX_SEEN_PROPERTIES);
       pruneProperties_(properties, REPORTED_PREFIX, MAX_REPORTED_PROPERTIES);
       console.log("Initialized baseline with " + notices.length + " notices; no Discord notification sent.");
-      return;
-    }
-
-    const baselineBoardNames = BOARDS.filter(function (board) {
-      return baselineBoardIds[board.id];
-    }).map(function (board) {
-      return board.name;
-    });
-    if (baselineBoardNames.length) {
+    } else if (properties.getProperty(PROPERTY_SILENT_RESYNC) !== "true") {
+      markSeen_(properties, notices, state);
+      properties.setProperty(PROPERTY_SILENT_RESYNC, "true");
+      pruneProperties_(properties, SEEN_PREFIX, MAX_SEEN_PROPERTIES);
       console.log(
-        "Initialized new board baseline without Discord notification: " +
-          baselineBoardNames.join(", ")
+        "Silently resynced " + notices.length +
+          " current notices after the grad school site move; no Discord notification sent."
       );
-    }
-
-    if (newNotices.length) {
-      sendNewNoticeMessages_(webhookUrl, newNotices);
-      markReportedSlot_(properties, reportSlot);
     } else {
-      console.log("No new notices; no Discord notification sent.");
-    }
+      const baselineBoardNames = BOARDS.filter(function (board) {
+        return baselineBoardIds[board.id] && notices.some(function (notice) {
+          return notice.boardId === board.id;
+        });
+      }).map(function (board) {
+        return board.name;
+      });
+      if (baselineBoardNames.length) {
+        console.log(
+          "Initialized new board baseline without Discord notification: " +
+            baselineBoardNames.join(", ")
+        );
+      }
 
-    markSeen_(properties, notices, state);
-    pruneProperties_(properties, SEEN_PREFIX, MAX_SEEN_PROPERTIES);
-    pruneProperties_(properties, REPORTED_PREFIX, MAX_REPORTED_PROPERTIES);
+      if (newNotices.length) {
+        sendNewNoticeMessages_(webhookUrl, newNotices);
+        markReportedSlot_(properties, reportSlot);
+      } else {
+        console.log("No new notices; no Discord notification sent.");
+      }
+
+      markSeen_(properties, notices, state);
+      pruneProperties_(properties, SEEN_PREFIX, MAX_SEEN_PROPERTIES);
+      pruneProperties_(properties, REPORTED_PREFIX, MAX_REPORTED_PROPERTIES);
+    }
   } finally {
     lock.releaseLock();
   }
+
+  // Thrown after the other boards were handled, so Apps Script still marks the
+  // run as failed (and emails the owner) when a board breaks.
+  if (failures.length) {
+    throw failuresError_(failures);
+  }
 }
 
+// A failing board is skipped so the other boards keep notifying. The caller
+// reports the failures (and the bot run throws at the end) so they stay visible.
 function collectNotices_() {
   const notices = [];
+  const failures = [];
 
   BOARDS.forEach(function (board) {
     let boardNotices;
     try {
       boardNotices = fetchBoardNotices_(board);
     } catch (error) {
-      if (!board.optional) {
-        throw error;
-      }
-      console.warn(
-        "Skipping " + board.name + " for this run: " + (error && error.message ? error.message : error)
-      );
+      const reason = error && error.message ? error.message : String(error);
+      failures.push({ board: board, message: reason });
+      console.warn("Skipping " + board.name + " for this run: " + reason);
       return;
     }
     boardNotices.forEach(function (notice) {
@@ -238,7 +262,18 @@ function collectNotices_() {
     });
   });
 
-  return notices;
+  return { notices: notices, failures: failures };
+}
+
+function failuresError_(failures) {
+  return new Error(
+    "Some notice boards failed and were skipped (other boards were still checked): " +
+      failures
+        .map(function (failure) {
+          return failure.board.name + " - " + truncate_(failure.message, 300);
+        })
+        .join(" | ")
+  );
 }
 
 function fetchBoardNotices_(board) {
@@ -330,6 +365,9 @@ function parseNoticeList_(board, html) {
   }
   if (board.parser === "sogang_api") {
     return parseSogangApiNoticeList_(board, html);
+  }
+  if (board.parser === "k2web") {
+    return parseK2WebNoticeList_(board, html);
   }
 
   const notices = [];
@@ -428,6 +466,52 @@ function parseGnuboardNoticeList_(board, html) {
       pkid: wrId,
       postedAt: normalizedPostedAt,
       writer: writer || null,
+      color: board.color,
+    });
+  }
+
+  return notices;
+}
+
+// K2Web CMS list rows look like:
+// <tr><td class="td-num">797</td><td class="td-title"><a href="/bbs/gradsch/3524/426757/artclView.do">
+// <strong>Title</strong></a></td><td class="td-write">Writer</td><td class="td-date">2026.12.02</td>...
+// Pinned rows (class="notice") repeat articles from the list, so ids are de-duplicated.
+function parseK2WebNoticeList_(board, html) {
+  const notices = [];
+  const seenIds = {};
+  const rowRegex = /<tr\b[\s\S]*?<\/tr>/gi;
+  let rowMatch;
+
+  while ((rowMatch = rowRegex.exec(html)) !== null) {
+    const rowHtml = rowMatch[0];
+    const anchorMatch = /<a\b([^>]*)>([\s\S]*?)<\/a>/i.exec(rowHtml);
+    if (!anchorMatch) {
+      continue;
+    }
+    const href = decodeHtml_(extractAttribute_(anchorMatch[1], "href"));
+    const idMatch = /\/bbs\/[^/]+\/(\d+)\/(\d+)\/artclView\.do/i.exec(href);
+    if (!idMatch || seenIds[idMatch[2]]) {
+      continue;
+    }
+    const articleId = idMatch[2];
+    seenIds[articleId] = true;
+
+    const dateMatch = /<td\b[^>]*class="[^"]*td-date[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(rowHtml);
+    const writerMatch = /<td\b[^>]*class="[^"]*td-write[^"]*"[^>]*>([\s\S]*?)<\/td>/i.exec(rowHtml);
+    const dateText = dateMatch ? cleanText_(stripTags_(dateMatch[1])) : "";
+    const postedAt = /\d{4}[.-]\d{2}[.-]\d{2}/.exec(dateText);
+
+    notices.push({
+      id: board.id + ":" + articleId,
+      boardId: board.id,
+      boardName: board.name,
+      boardUrl: board.url,
+      title: cleanText_(stripTags_(anchorMatch[2])),
+      url: toAbsoluteUrlForBase_(href.split("#")[0].split("?")[0], board.url),
+      pkid: articleId,
+      postedAt: postedAt ? postedAt[0].replace(/-/g, ".") : null,
+      writer: writerMatch ? cleanText_(stripTags_(writerMatch[1])) || null : null,
       color: board.color,
     });
   }
